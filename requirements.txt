@@ -1,0 +1,8 @@
+numpy<2
+Pillow
+plyfile
+scipy
+tqdm
+natsort
+kornia<0.8
+ninja
