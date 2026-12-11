@@ -7,6 +7,7 @@ from tkinter import W
 import numpy as np
 import torch
 import torch.nn as nn
+from utils.fp16_heads import FP16HeadLinear
 import torch.nn.functional as F
 from torch.utils.cpp_extension import load
 import torch.nn.init as init
@@ -42,13 +43,14 @@ class deform_network(nn.Module):
             self.feature_out.append(nn.ReLU())
             self.feature_out.append(nn.Linear(self.W,self.W))
         feature_out = nn.Sequential(*self.feature_out)
-        return  \
-            feature_out,\
-            nn.Sequential(nn.ReLU(),nn.Linear(self.W,self.W),nn.ReLU(),nn.Linear(self.W, 3)),\
-            nn.Sequential(nn.ReLU(),nn.Linear(self.W,self.W),nn.ReLU(),nn.Linear(self.W, 3)),\
-            nn.Sequential(nn.ReLU(),nn.Linear(self.W,self.W),nn.ReLU(),nn.Linear(self.W, 4)), \
-            nn.Sequential(nn.ReLU(),nn.Linear(self.W,self.W),nn.ReLU(),nn.Linear(self.W, 1)), \
-            nn.Sequential(nn.ReLU(),nn.Linear(self.W,self.W),nn.ReLU(),nn.Linear(self.W, 3*16)),\
+
+        def head(out_features):
+            return nn.Sequential(
+                nn.ReLU(), FP16HeadLinear(self.W, self.W),
+                nn.ReLU(), FP16HeadLinear(self.W, out_features),
+            )
+
+        return feature_out, head(3), head(3), head(4), head(1), head(3 * 16)
 
     def get_temporal_embed(self, t, current_num_embeddings, align_corners=True):
         emb_resized = F.interpolate(self.weight[None,None,...], 
