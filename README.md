@@ -91,6 +91,17 @@ python train.py -s $GT_PATH/$SCENE --configs arguments/$DATASET/$CONFIG.py --mod
 
 ## Rendering
 
+This branch uses shared activations and fused conversion for CUDA inference
+with gradients disabled (optimizations 1 and 3).
+Each active stage shares one ReLU and FP16 conversion across its heads.
+Within each head, the first projection uses a fused FP32 bias addition
+and ReLU followed by one FP16 conversion. Final outputs stay in FP32.
+Each call converts and pads its own weights. Training and checkpoint formats
+are unchanged. The first CUDA call builds the activation kernel using the CUDA
+toolkit, a C++ compiler and Ninja. PyTorch handles unsupported layouts or a
+failed build. Run `python tests/test_optimized_heads.py` on a CUDA machine to
+check the accelerated path before benchmarking.
+
 
 ``` bash
 # Render test view only

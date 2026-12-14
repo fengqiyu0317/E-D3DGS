@@ -7,7 +7,7 @@ from tkinter import W
 import numpy as np
 import torch
 import torch.nn as nn
-from utils.fp16_heads import FP16HeadLinear
+from utils.fp16_heads import FP16HeadLinear, prepare_hidden, run_head
 import torch.nn.functional as F
 from torch.utils.cpp_extension import load
 import torch.nn.init as init
@@ -90,20 +90,21 @@ class deform_network(nn.Module):
         return h
 
     def deform(self, hidden, pts, scales, rotations, opacity, sh_coefs, pos_deform, scales_deform, rotations_deform, opacity_deform, rgb_deform, scale=1., scale_c=1., scale_o=1., coef_s=1.):
-        dx, ds, dr, do = pos_deform(hidden), None, None, None
+        hidden = prepare_hidden(hidden)
+        dx, ds, dr, do = run_head(pos_deform, hidden), None, None, None
         pts = pts + dx * scale
         
         if not self.args.no_ds:
-            ds = scales_deform(hidden)
+            ds = run_head(scales_deform, hidden)
             scales = scales + ds * scale * coef_s
         if not self.args.no_dr:
-            dr = rotations_deform(hidden)
+            dr = run_head(rotations_deform, hidden)
             rotations = rotations + dr * scale
         if not self.args.no_do:
-            do = opacity_deform(hidden) 
+            do = run_head(opacity_deform, hidden)
             opacity = opacity + do * scale * scale_o
         if not self.args.no_dc:
-            dc = rgb_deform(hidden) 
+            dc = run_head(rgb_deform, hidden)
             sh_coefs = sh_coefs + dc.view(-1,16,3) * scale_c
         return pts, scales, rotations, opacity, sh_coefs
     

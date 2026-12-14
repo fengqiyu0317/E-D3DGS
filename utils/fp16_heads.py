@@ -23,24 +23,71 @@ def _legacy_gemm():
     ).mm
 
 
+@lru_cache(maxsize=1)
+def _activation_kernel():
+    """Load only on the CUDA inference path. CPU and training need no compiler."""
+    try:
+        from torch.utils.cpp_extension import load
+        return load(
+            name="gs_fp16_activation",
+            sources=[str(Path(__file__).with_name("fp16_activation.cu"))],
+        ).relu_half
+    except (ImportError, OSError, RuntimeError) as exc:
+        import warnings
+        warnings.warn(f"FP16 activation kernel unavailable, using PyTorch: {exc}")
+        return None
+
+
+def relu_half(x, bias=None):
+    """Apply optional bias and ReLU in FP32 before converting to half."""
+    if (x.is_cuda and x.dtype == torch.float32 and not torch.is_grad_enabled()
+            and x.is_contiguous() and x.size(-1) % 4 == 0 and x.data_ptr() % 16 == 0
+            and (bias is None or (bias.dtype == torch.float32 and bias.is_contiguous()
+                                  and bias.data_ptr() % 16 == 0))):
+        kernel = _activation_kernel()
+        if kernel is not None:
+            return kernel(x, bias)
+    return F.relu(x if bias is None else x + bias).half()
+
+
 class FP16HeadLinear(nn.Linear):
-    """Use the original FP32 parameters for training and checkpoint storage."""
+    """Keep training and checkpoint parameters in FP32."""
 
-    def forward(self, input):
-        if torch.is_grad_enabled() or not input.is_cuda:
-            return super().forward(input)
-
-        # Align short heads (1, 3 or 4 channels) for Tensor Core GEMM.
-        weight = self.weight.to(torch.float16)
+    def _packed_weight(self):
+        # Prepare a fresh FP16 weight on every call, including short-head padding.
+        weight = self.weight.half()
         padding = -self.out_features % 8
         if padding:
             weight = F.pad(weight, (0, 0, 0, padding))
-        x = input.reshape(-1, self.in_features).to(torch.float16)
+        return weight
+
+    def forward(self, input, *, activate=False):
+        if torch.is_grad_enabled() or not input.is_cuda:
+            return super().forward(input)
+
+        x = input.reshape(-1, self.in_features).half()
+        weight = self._packed_weight()
         if _HAS_FP32_MM:
             output = torch.mm(x, weight.t(), out_dtype=torch.float32)
         else:
             output = _legacy_gemm()(x.contiguous(), weight.contiguous())
         output = output[:, :self.out_features]
-        if self.bias is not None:
+        if activate:
+            output = relu_half(output, self.bias)
+        elif self.bias is not None:
             output = output + self.bias
         return output.reshape(*input.shape[:-1], self.out_features)
+
+
+def prepare_hidden(hidden):
+    """All active heads use the same first ReLU and FP16 input."""
+    if hidden.is_cuda and not torch.is_grad_enabled():
+        return relu_half(hidden)
+    return hidden
+
+
+def run_head(head, hidden):
+    # Preserve the original Sequential and its state_dict keys for training.
+    if torch.is_grad_enabled() or not hidden.is_cuda:
+        return head(hidden)
+    return head[3](head[1](hidden, activate=True))
